@@ -509,6 +509,8 @@ describe('pre-session authenticate failure on reopen', () => {
     kept?: boolean
     cursor?: string
     commitSessionMigration?: () => Promise<void>
+    discardSessionMigration?: () => Promise<void>
+    poisoned?: Set<string>
     request: (method: string, params: unknown) => Promise<unknown>
   }) {
     const initialized: InitializeResponse = {
@@ -554,6 +556,9 @@ describe('pre-session authenticate failure on reopen', () => {
       ...(options.commitSessionMigration
         ? { commitSessionMigration: options.commitSessionMigration }
         : {}),
+      ...(options.discardSessionMigration
+        ? { discardSessionMigration: options.discardSessionMigration }
+        : {}),
       resume: {
         sessionId: 'saved-conv-1',
         key: 'k',
@@ -587,6 +592,7 @@ describe('pre-session authenticate failure on reopen', () => {
         permissionModes: launch.spec.permissionModeConfig?.values
       },
       abandoned: () => false,
+      ...(options.poisoned ? { poisoned: options.poisoned } : {}),
       lanes: { create: () => lane, clear: () => {}, finishLoad: () => null },
       onSettled: () => {},
       onSessionLost: () => {}
@@ -701,10 +707,12 @@ describe('pre-session authenticate failure on reopen', () => {
     }
   })
 
-  it('commits staged session migration only after session/resume succeeds, never on replacement takeover', async () => {
+  it('commits staged session migration only after session/resume succeeds, and discards on replacement takeovers', async () => {
     const commitFailed = vi.fn(async () => undefined)
+    const discardFailed = vi.fn(async () => undefined)
     const failed = await reopenAntigravityWithApiKey({
       commitSessionMigration: commitFailed,
+      discardSessionMigration: discardFailed,
       request: async (method) => {
         if (method === 'session/resume') {
           throw new AcpAgentError(-32002, 'Conversation not found')
@@ -714,22 +722,53 @@ describe('pre-session authenticate failure on reopen', () => {
     })
     await failed.result
     expect(commitFailed).not.toHaveBeenCalled()
+    expect(discardFailed).toHaveBeenCalledOnce()
+
+    const commitMcp = vi.fn(async () => undefined)
+    const discardMcp = vi.fn(async () => undefined)
+    const preResumeReplace = await reopenAntigravityWithApiKey({
+      cursor: '{"v":1,"auth":"gemini-api-key"}',
+      commitSessionMigration: commitMcp,
+      discardSessionMigration: discardMcp,
+      request: async (method) => (method === 'session/new' ? { sessionId: 'replacement-conv' } : {})
+    })
+    await preResumeReplace.result
+    expect(commitMcp).not.toHaveBeenCalled()
+    expect(discardMcp).toHaveBeenCalledOnce()
+
+    const commitPoisoned = vi.fn(async () => undefined)
+    const discardPoisoned = vi.fn(async () => undefined)
+    const poisonedReplace = await reopenAntigravityWithApiKey({
+      poisoned: new Set(['saved-conv-1']),
+      commitSessionMigration: commitPoisoned,
+      discardSessionMigration: discardPoisoned,
+      request: async (method) => (method === 'session/new' ? { sessionId: 'replacement-conv' } : {})
+    })
+    await poisonedReplace.result
+    expect(commitPoisoned).not.toHaveBeenCalled()
+    expect(discardPoisoned).toHaveBeenCalledOnce()
 
     const commitOk = vi.fn(async () => undefined)
+    const discardOk = vi.fn(async () => undefined)
     const ok = await reopenAntigravityWithApiKey({
       commitSessionMigration: commitOk,
+      discardSessionMigration: discardOk,
       request: async () => ({})
     })
     await ok.result
     expect(commitOk).toHaveBeenCalledOnce()
+    expect(discardOk).not.toHaveBeenCalled()
 
     const commitKept = vi.fn(async () => undefined)
+    const discardKept = vi.fn(async () => undefined)
     const kept = await reopenAntigravityWithApiKey({
       kept: true,
       commitSessionMigration: commitKept,
+      discardSessionMigration: discardKept,
       request: async () => ({})
     })
     await kept.result
     expect(commitKept).not.toHaveBeenCalled()
+    expect(discardKept).not.toHaveBeenCalled()
   })
 })
